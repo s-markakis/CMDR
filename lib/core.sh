@@ -86,7 +86,7 @@ with_store_lock() {
     if [ "${LOCK_ACQUIRED:-false}" = true ] || [ -z "${LOCK_DIR:-}" ]; then
         "$@"; return $?
     fi
-    local tries=0 max_tries=50 held=false
+    local tries=0 max_tries="${CMDR_LOCK_TRIES:-120}" held=false
     while true; do
         if mkdir "$LOCK_DIR" 2>/dev/null; then
             echo "$$ $(date +%s)" > "$LOCK_DIR/pid" 2>/dev/null
@@ -107,7 +107,12 @@ with_store_lock() {
             log_event "DEBUG" "with_store_lock: proceeding without lock after wait"
             break
         fi
-        sleep 0.1
+        # Randomized backoff (~20–120ms). mkdir gives no fairness: without jitter
+        # several writers woken by the same fixed sleep collide on every retry,
+        # and under load (e.g. a busy CI runner) one can lose every race and give
+        # up, dropping its write. Jitter desynchronizes the herd so each short
+        # critical section gets its turn well within the budget.
+        sleep "0.$(printf '%03d' $((RANDOM % 100 + 20)))"
     done
     "$@"
     local rc=$?

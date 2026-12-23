@@ -28,6 +28,14 @@ okng() { local name="$1" re="$2"; shift 2; local out; out=$("$@" 2>&1 | _strip)
 
 section() { echo "── $* ────────────────────────────────"; }
 
+# Run with a wall-clock cap when a timeout tool exists, so a regression that
+# reintroduces an unbounded loop fails the test instead of hanging the suite.
+_timeout() {
+  if command -v timeout >/dev/null 2>&1; then timeout "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
+  else shift; "$@"; fi
+}
+
 section "SYNTAX"
 for f in cmdr.sh cmdr_functions.sh cmdr_completion.bash install.sh; do
   okc "syntax:$f" 0 bash -n "$ROOT/$f"
@@ -70,6 +78,17 @@ okg  "env-subst"      "nmap 10.0.0.1 -p 80"       "$C" -n -r scan
 okg  "env-then-pos"   "nmap 10.0.0.1 -p 9000"     "$C" -n -r scan 9000
 okg  "env-clear"      "Cleared:"                  "$C" --env-clear TARGET
 okng "env-cleared"    "10.0.0.1"                  "$C" --env
+# '&' in a value is inserted verbatim (bash 5.2 patsub_replacement would
+# otherwise expand it to the matched text, corrupting URLs).
+"$C" --env URL='http://h/?a=1&b=2' >/dev/null 2>&1
+"$C" -a geturl 'echo curl {URL}' net >/dev/null 2>&1
+okg  "patsub-amp"     "a=1&b=2"                   "$C" -n -r geturl
+"$C" --env-clear URL >/dev/null 2>&1
+# A self-referential value must terminate (bounded loop), never hang.
+"$C" --env LOOP='{LOOP}x' >/dev/null 2>&1
+"$C" -a loopy 'echo {LOOP}' net >/dev/null 2>&1
+okg  "selfref-bounded" "did not terminate"        _timeout 10 bash -c "CMDR_DATA_DIR='$CMDR_DATA_DIR' '$C' -n -r loopy"
+"$C" --env-clear LOOP >/dev/null 2>&1
 
 section "HOSTS"
 newdata
@@ -275,9 +294,27 @@ section "ENCRYPTED WORKSPACE GUARDS"
 newdata
 okc  "lock-default-rej" 1                          "$C" --lock-workspace
 okc  "unlock-missing"   1                          "$C" --unlock-workspace ghost
-"$C" -w cx >/dev/null 2>&1; "$C" -a s1 'echo s' x >/dev/null 2>&1
-bash -c "CMDR_DATA_DIR='$CMDR_DATA_DIR' '$C' --lock-workspace cx </dev/null" >/dev/null 2>&1
-okg  "lock-data-intact" "s1"  bash -c "CMDR_DATA_DIR='$CMDR_DATA_DIR' '$C' -w cx >/dev/null; CMDR_DATA_DIR='$CMDR_DATA_DIR' '$C' -s"
+# Full lock/unlock round-trip, hermetic via a batch passphrase (needs gpg;
+# age has no non-interactive passphrase mode, so it is skipped in CI/local
+# runs without gpg). Proves the plaintext is removed only after a good blob
+# is written, and fully restored on unlock.
+if command -v gpg >/dev/null 2>&1; then
+  PW="test-pass-123"
+  "$C" -w cx >/dev/null 2>&1; "$C" -a s1 'echo s' x >/dev/null 2>&1
+  okg  "lock-ok"            "Workspace locked"  bash -c "CMDR_DATA_DIR='$CMDR_DATA_DIR' CMDR_PASSPHRASE='$PW' '$C' --lock-workspace cx"
+  okc  "lock-blob-written"  0                   test -s "$CMDR_DATA_DIR/workspaces/cx.cmdrlock"
+  okc  "lock-plaintext-gone" 1                  test -d "$CMDR_DATA_DIR/workspaces/cx"
+  okg  "unlock-ok"          "unlocked"          bash -c "CMDR_DATA_DIR='$CMDR_DATA_DIR' CMDR_PASSPHRASE='$PW' '$C' --unlock-workspace cx"
+  okg  "unlock-restores"    "s1"                bash -c "CMDR_DATA_DIR='$CMDR_DATA_DIR' '$C' -w cx >/dev/null; CMDR_DATA_DIR='$CMDR_DATA_DIR' '$C' -s"
+  # Wrong passphrase: unlock fails and the blob is kept (no data loss).
+  "$C" -w cy >/dev/null 2>&1; "$C" -a s2 'echo s' x >/dev/null 2>&1
+  bash -c "CMDR_DATA_DIR='$CMDR_DATA_DIR' CMDR_PASSPHRASE='$PW' '$C' --lock-workspace cy" >/dev/null 2>&1
+  okc  "unlock-wrongpass"   1                   bash -c "CMDR_DATA_DIR='$CMDR_DATA_DIR' CMDR_PASSPHRASE='nope' '$C' --unlock-workspace cy"
+  okc  "wrongpass-blob-kept" 0                  test -s "$CMDR_DATA_DIR/workspaces/cy.cmdrlock"
+  okc  "wrongpass-no-plaintext" 1               test -d "$CMDR_DATA_DIR/workspaces/cy"
+else
+  echo "  (gpg not installed — crypto round-trip skipped)"
+fi
 
 section "GLOBAL FLAGS / EDGE CASES"
 newdata

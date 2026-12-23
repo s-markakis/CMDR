@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Scriptable encrypted workspaces.** Setting `CMDR_PASSPHRASE` selects a
+  non-interactive gpg batch path for `--lock-workspace` / `--unlock-workspace`
+  (the passphrase is passed on a file descriptor, never on the command line or
+  in `ps`), so locking can be automated and the test suite can exercise a real
+  lock/unlock round-trip. Interactive age/gpg prompting is unchanged when the
+  variable is unset.
+
 ### Changed
 - **Required placeholders (`{VAR:?}`) now prompt on an interactive terminal**
   instead of hard-failing. Running such a command from the CLI, the fzf picker,
@@ -14,6 +22,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   during a dry-run, so automation keeps failing fast.
 
 ### Fixed
+- **Locking a workspace can no longer destroy it.** The encrypt pipeline ran
+  without `pipefail`, so a failing `tar` (disk full, read error) with a backend
+  that still exited 0 could leave a truncated blob — and the plaintext was then
+  deleted. Locking now uses `pipefail` and removes the plaintext only after the
+  blob is written and non-empty. Unlock uses `pipefail` too, so a wrong
+  passphrase can no longer be masked by `tar`'s exit code.
+- **Concurrent run-history writes no longer starve under load.** Both the
+  CRUD lock (`cmdr -a/-e/-d`) and the run-path store lock are `mkdir` spin
+  locks with no fairness: several writers woken by the
+  same fixed backoff collided on every retry, and on a loaded machine one could
+  lose every race and give up, dropping its history entry. Backoff is now
+  randomized and the retry budget larger, so a realistic burst of concurrent `cmdr`
+  writes all land (a starved CRUD writer previously exited with "Another
+  instance is running"; a run-history writer silently dropped its entry).
+- **Placeholder resolution can no longer hang.** A value that contained a
+  `{TOKEN}` (an env value, or a `{X:={X}}` default) was re-expanded forever;
+  it is now bounded and fails with a clear message.
+- **`&` in a value is inserted verbatim.** On bash 5.2+, `${v//pat/repl}`
+  treated `&` in the replacement as the matched text, corrupting values such as
+  URLs (`?a=1&b=2`). `patsub_replacement` is now disabled.
 - **Actionable error messages**: a missing required value now tells you how to
   supply it (`cmdr <tag> <NAME>` or `cmdr --env NAME=<value>`), and an unknown
   command suggests near matches (`Did you mean: …`) or points at `cmdr -s` /
