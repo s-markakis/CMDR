@@ -146,7 +146,7 @@ LOCK_ACQUIRED=false
 # failing outright, so concurrent quick writes queue instead of being dropped.
 # A stale lock (owner PID no longer running) is reclaimed immediately.
 acquire_lock() {
-    local tries=0 max_tries=50   # ~5s total at 0.1s per retry
+    local tries=0 max_tries="${CMDR_LOCK_TRIES:-120}"
     while true; do
         if mkdir "$LOCK_DIR" 2>/dev/null; then
             echo "$$ $(date +%s)" > "$LOCK_DIR/pid" 2>/dev/null
@@ -171,7 +171,11 @@ acquire_lock() {
             echo -e "${RED}Another instance is running.${NC}"
             exit 1
         fi
-        sleep 0.1
+        # Randomized backoff: mkdir gives no fairness, so without jitter several
+        # writers woken by the same fixed sleep collide on every retry and one
+        # can exhaust its budget and wrongly give up (seen as concurrent `cmdr -a`
+        # calls dropping writes under load). Jitter desynchronizes the herd.
+        sleep "0.$(printf '%03d' $((RANDOM % 100 + 20)))"
     done
 }
 

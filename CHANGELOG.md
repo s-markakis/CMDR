@@ -28,12 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deleted. Locking now uses `pipefail` and removes the plaintext only after the
   blob is written and non-empty. Unlock uses `pipefail` too, so a wrong
   passphrase can no longer be masked by `tar`'s exit code.
-- **Concurrent run-history writes no longer starve under load.** The store
-  lock is a `mkdir` spin lock with no fairness: several writers woken by the
+- **Concurrent run-history writes no longer starve under load.** Both the
+  CRUD lock (`cmdr -a/-e/-d`) and the run-path store lock are `mkdir` spin
+  locks with no fairness: several writers woken by the
   same fixed backoff collided on every retry, and on a loaded machine one could
   lose every race and give up, dropping its history entry. Backoff is now
-  randomized and the retry budget larger, so a realistic burst of concurrent
-  `cmdr -r` calls all record losslessly.
+  randomized and the retry budget larger, so a realistic burst of concurrent `cmdr`
+  writes all land (a starved CRUD writer previously exited with "Another
+  instance is running"; a run-history writer silently dropped its entry).
 - **Placeholder resolution can no longer hang.** A value that contained a
   `{TOKEN}` (an env value, or a `{X:={X}}` default) was re-expanded forever;
   it is now bounded and fails with a clear message.
