@@ -9,7 +9,12 @@
 # See `cmdr -h` for full usage or `cmdr <flag> --help` for per-command help.
 # ============================================================================
 
-CMDR_VERSION="3.4.0"
+CMDR_VERSION="3.4.1"
+
+# Bash 5.2+ treats '&' in a ${var//pat/repl} replacement as "the matched text".
+# Command values routinely contain '&' (URLs like ?a=1&b=2), so turn that off:
+# placeholder substitution must insert values verbatim. No-op on bash < 5.2.
+shopt -u patsub_replacement 2>/dev/null || true
 
 # Resolve the script's install directory (follows symlinks)
 SOURCE="${BASH_SOURCE[0]}"

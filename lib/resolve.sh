@@ -278,8 +278,14 @@ resolve_command() {
     done < <(_secret_names)
 
     # Step 2: unified left-to-right pass over remaining placeholders.
-    local i=0
+    # _guard bounds the loop: a value that itself contains a {TOKEN} (an env
+    # value, or a {X:={X}} default) would otherwise be re-expanded forever.
+    local i=0 _guard=0
     while :; do
+        if (( ++_guard > 1000 )); then
+            echo -e "${RED}Error:${NC} placeholder resolution did not terminate (self-referential value?)." >&2
+            return 1
+        fi
         local token
         token=$(printf '%s' "$cmd" \
             | grep -oE '\{[a-zA-Z_][a-zA-Z0-9_]*(:=[^}]*|:\?)?\}' | head -1)

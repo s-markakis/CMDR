@@ -17,8 +17,18 @@ _have_crypto() {
 }
 
 # Encrypt stdin to file $1 (prompts for passphrase).
+#
+# A passphrase in $CMDR_PASSPHRASE selects a non-interactive path (automation
+# and the test suite) via gpg --batch: age has no non-interactive passphrase
+# mode, so it cannot be scripted. The passphrase is passed on a file descriptor,
+# never on the command line, so it does not show up in `ps`. A blob written this
+# way must be unlocked with $CMDR_PASSPHRASE set too (gpg- and age-encrypted
+# blobs are not interchangeable).
 _encrypt_stdin_to() {
-    if command -v age >/dev/null 2>&1; then
+    if [ -n "${CMDR_PASSPHRASE:-}" ] && command -v gpg >/dev/null 2>&1; then
+        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 \
+            -c -o "$1" 3< <(printf '%s' "$CMDR_PASSPHRASE")
+    elif command -v age >/dev/null 2>&1; then
         age -p -o "$1"
     elif command -v gpg >/dev/null 2>&1; then
         gpg --batch --yes -c -o "$1"
@@ -27,9 +37,12 @@ _encrypt_stdin_to() {
     fi
 }
 
-# Decrypt file $1 to stdout (prompts for passphrase).
+# Decrypt file $1 to stdout (prompts for passphrase, or uses $CMDR_PASSPHRASE).
 _decrypt_to_stdout() {
-    if command -v age >/dev/null 2>&1; then
+    if [ -n "${CMDR_PASSPHRASE:-}" ] && command -v gpg >/dev/null 2>&1; then
+        gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 \
+            -d "$1" 3< <(printf '%s' "$CMDR_PASSPHRASE")
+    elif command -v age >/dev/null 2>&1; then
         age -d "$1"
     elif command -v gpg >/dev/null 2>&1; then
         gpg -d "$1"
@@ -63,7 +76,12 @@ lock_workspace() {
     fi
 
     echo -e "${CYAN}Encrypting workspace '$name'...${NC}"
-    if tar -czf - -C "$DATA_DIR/workspaces" "$name" | _encrypt_stdin_to "$blob"; then
+    # pipefail + non-empty check: without them a failing tar (disk full, read
+    # error) can leave age/gpg exiting 0 on a truncated blob, and the plaintext
+    # would then be deleted. The plaintext is removed only once the blob is
+    # known to be written and non-empty.
+    if ( set -o pipefail; tar -czf - -C "$DATA_DIR/workspaces" "$name" | _encrypt_stdin_to "$blob" ) \
+       && [ -s "$blob" ]; then
         rm -rf "$ws_dir"
         # If we just locked the active workspace, drop back to default.
         [ "$name" = "$ACTIVE_WORKSPACE" ] && rm -f "$WORKSPACE_FILE"
@@ -97,7 +115,8 @@ unlock_workspace() {
     fi
 
     echo -e "${CYAN}Decrypting workspace '$name'...${NC}"
-    if _decrypt_to_stdout "$blob" | tar -xzf - -C "$DATA_DIR/workspaces"; then
+    # pipefail so a wrong passphrase (decrypt fails) is not masked by tar's exit.
+    if ( set -o pipefail; _decrypt_to_stdout "$blob" | tar -xzf - -C "$DATA_DIR/workspaces" ); then
         rm -f "$blob"
         log_event "INFO" "Unlocked workspace: $name"
         echo -e "${GREEN}Workspace unlocked:${NC} $name"
